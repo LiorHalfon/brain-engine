@@ -20,6 +20,11 @@ state_dir = ".brain"
 # Kinds that record an event get the date at the start of their filenames.
 dated_kinds = ["decision", "session", "transcript"]
 
+# The language model that builds the graph is OpenAI's. For one on this machine, see the README's
+# "A local language model":
+# graph_model = "<model>"
+# graph_base_url = "http://127.0.0.1:11434/v1"
+
 # The graph's embeddings come from OpenAI. For a model on this machine, see the README's
 # "A local embedding model":
 # embedding_model = "qwen3-embedding:0.6b"

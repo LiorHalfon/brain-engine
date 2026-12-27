@@ -27,6 +27,8 @@ FIELDS = {
     "dated_kinds",
     "graph_model",
     "graph_small_model",
+    "graph_base_url",
+    "graph_api_key_env",
     "embedding_model",
     "embedding_base_url",
     "embedding_dimensions",
@@ -126,14 +128,19 @@ class Embedding:
         return f"{self.model}, {self.dimensions} dimensions"
 
 
+def _base_url(config: dict[str, Any], key: str) -> str | None:
+    base_url = config.get(key)
+    if base_url is None:
+        return None
+    if not isinstance(base_url, str):
+        raise ConfigError(f"{CONFIG_FILENAME}: `{key}` must be a URL")
+    base_url = base_url.strip() or None
+    if base_url and not base_url.startswith(("http://", "https://")):
+        raise ConfigError(f"{CONFIG_FILENAME}: `{key}` must start with http:// or https://")
+    return base_url
+
+
 def _embedding(config: dict[str, Any]) -> Embedding:
-    base_url = config.get("embedding_base_url")
-    if base_url is not None:
-        if not isinstance(base_url, str):
-            raise ConfigError(f"{CONFIG_FILENAME}: `embedding_base_url` must be a URL")
-        base_url = base_url.strip() or None
-        if base_url and not base_url.startswith(("http://", "https://")):
-            raise ConfigError(f"{CONFIG_FILENAME}: `embedding_base_url` must start with http:// or https://")
     dimensions = config.get("embedding_dimensions", DEFAULT_EMBEDDING_DIMENSIONS)
     if isinstance(dimensions, bool) or not isinstance(dimensions, int) or dimensions < 1:
         raise ConfigError(f"{CONFIG_FILENAME}: `embedding_dimensions` must be a positive whole number")
@@ -145,7 +152,7 @@ def _embedding(config: dict[str, Any]) -> Embedding:
         api_key_env = _str(config, "embedding_api_key_env")
     return Embedding(
         model=_str(config, "embedding_model", DEFAULT_EMBEDDING_MODEL),
-        base_url=base_url,
+        base_url=_base_url(config, "embedding_base_url"),
         dimensions=dimensions,
         query_instruction=instruction,
         api_key_env=api_key_env,
@@ -171,6 +178,10 @@ class Settings:
     graph_enabled: bool
     graph_model: str
     graph_small_model: str
+    # An OpenAI-compatible server for `graph_model`. Unset, the graph models are OpenAI's.
+    graph_base_url: str | None
+    # The environment variable that holds that server's API key. Unset, it gets no key.
+    graph_api_key_env: str | None
     embedding: Embedding
 
     @property
@@ -200,6 +211,11 @@ class Settings:
         if access not in {"read-only", "read-write"}:
             raise ConfigError("MEMORY_ACCESS must be 'read-only' or 'read-write'")
         env_port = _env(environ, "MEMORY_PORT")
+        env_graph_model = _env(environ, "MEMORY_GRAPH_MODEL")
+        graph_base_url = _base_url(config, "graph_base_url")
+        if graph_base_url and not env_graph_model and "graph_model" not in config:
+            # The default is OpenAI's, which another server doesn't have, so every ingest would fail.
+            raise ConfigError(f"{CONFIG_FILENAME}: `graph_base_url` needs `graph_model`, a model that server has")
         return cls(
             vault=vault,
             name=name,
@@ -222,10 +238,12 @@ class Settings:
             actor=_env(environ, "MEMORY_ACTOR") or f"{name}/local",
             human_id=_env(environ, "MEMORY_HUMAN_ID") or "owner",
             graph_enabled=_flag(environ, "MEMORY_GRAPH_ENABLED", True),
-            graph_model=_env(environ, "MEMORY_GRAPH_MODEL") or _str(config, "graph_model", DEFAULT_GRAPH_MODEL),
+            graph_model=env_graph_model or _str(config, "graph_model", DEFAULT_GRAPH_MODEL),
             graph_small_model=(
                 _env(environ, "MEMORY_GRAPH_SMALL_MODEL")
                 or _str(config, "graph_small_model", DEFAULT_GRAPH_MODEL)
             ),
+            graph_base_url=graph_base_url,
+            graph_api_key_env=_str(config, "graph_api_key_env") if "graph_api_key_env" in config else None,
             embedding=_embedding(config),
         )

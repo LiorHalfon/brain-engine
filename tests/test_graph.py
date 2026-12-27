@@ -131,13 +131,53 @@ def test_episode_source_is_the_vault_name_and_path(tmp_path: Path) -> None:
 def test_backend_hands_its_models_to_the_llm_client(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "unused")  # building the client makes no OpenAI calls
     openai = GraphitiBackend._openai_client()
+    chosen_backend = GraphitiBackend(tmp_path / "a", model="m-big", small_model="m-small")
+    default_backend = GraphitiBackend(tmp_path / "b")
+    chosen_backend._openai = default_backend._openai = openai
 
-    chosen = GraphitiBackend(tmp_path / "a", model="m-big", small_model="m-small")._llm_client(openai)
-    default = GraphitiBackend(tmp_path / "b")._llm_client(openai)
+    chosen = chosen_backend._llm_client()
+    default = default_backend._llm_client()
 
     assert (chosen.model, chosen.small_model) == ("m-big", "m-small")
     assert (default.model, default.small_model) == ("gpt-6-luna", "gpt-6-luna")
     assert chosen.client is openai
+
+
+def test_a_language_model_on_another_server(tmp_path: Path, monkeypatch) -> None:
+    from graphiti_core.llm_client.openai_generic_client import OpenAIGenericClient
+
+    monkeypatch.delenv("LLM_KEY", raising=False)
+    url = "http://127.0.0.1:11434/v1"
+    local = GraphitiBackend(tmp_path / "a", model="local-llm", llm_base_url=url)
+    llm = local._llm_client()
+    assert isinstance(llm, OpenAIGenericClient) and llm.model == llm.small_model == "local-llm"
+    assert str(llm.client.base_url) == f"{url}/" and llm.client.api_key == "unused"
+    assert local._llm_client().client is llm.client
+
+    keyed = GraphitiBackend(tmp_path / "b", model="hosted-llm", llm_base_url=url, llm_api_key_env="LLM_KEY")
+    with pytest.raises(RuntimeError, match="LLM_KEY.*graph_api_key_env"):
+        keyed._llm_client()
+    monkeypatch.setenv("LLM_KEY", "key-for-tests")
+    assert keyed._llm_client().client.api_key == "key-for-tests"
+
+
+async def test_the_graph_needs_an_openai_key_only_for_openai_models(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    url = "http://127.0.0.1:11434/v1"
+    embedding = Embedding("local-embedder", base_url=url)
+    for backend in (
+        GraphitiBackend(tmp_path / "a", model="local-llm", llm_base_url=url),
+        GraphitiBackend(tmp_path / "b", embedding=embedding),
+    ):
+        with pytest.raises(RuntimeError, match="OPENAI_API_KEY"):
+            await backend.start()
+
+    local = GraphitiBackend(tmp_path / "c", model="local-llm", llm_base_url=url, embedding=embedding)
+    try:
+        await local.start()  # opening the graph calls neither model
+        assert local._openai is None
+    finally:
+        await local.close()
 
 
 def test_the_openai_client_keeps_idle_connections_open(monkeypatch) -> None:

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.7
+
+- The LLM that builds the graph can run on another server: `graph_base_url` in `brain.toml` takes any OpenAI-compatible server such as Ollama, and `graph_api_key_env` names the variable with its API key. `graph_model` must be set with it. The README's "A local language model" has the details. No local LLM has been tested with the engine yet.
+- `OPENAI_API_KEY` is required only when the LLM or the embedding model is OpenAI's. With both on other servers the engine makes no OpenAI calls.
+- No migration: the defaults and the state format are unchanged. Engines before 0.1.7 refuse `brain.toml` files with the new fields.
+
 ## 0.1.6
 
 - The graph's embedding model is set in `brain.toml`: `embedding_model`, `embedding_base_url` for any OpenAI-compatible server such as Ollama, `embedding_dimensions`, `embedding_query_instruction` and `embedding_api_key_env`. The default stays OpenAI's `text-embedding-3-small` at 1024 dimensions, so a vault that sets none of them keeps its vectors. The README's "A local embedding model" sets up Qwen3-Embedding-0.6B through Ollama. On two vaults' graphs it cut the median search from 266 and 255 ms to 32 and 65 ms, and found the facts behind a memory as often as OpenAI's model.

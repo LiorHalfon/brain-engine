@@ -37,7 +37,7 @@ A `not removed` error means the sync kept the graph because the Markdown folder 
 Copy `examples/vault/` at the tag, then follow the README's "Installing in a vault" and "Connecting clients".
 
 - Give the vault a `name` and `port` no other vault on the machine uses. `lsof -nP -iTCP:<port> -sTCP:LISTEN` prints nothing for a free port.
-- The engine never loads `.env`. Pass `OPENAI_API_KEY` in through the vault's task runner, with `set dotenv-load` in a `justfile` for example.
+- The engine never loads `.env`. Pass `OPENAI_API_KEY` in through the vault's task runner, with `set dotenv-load` in a `justfile` for example. A vault whose `graph_base_url` and `embedding_base_url` both name other servers doesn't need it.
 - An MCP client reads its config when a session starts, so the agent that writes `.mcp.json` sees the new server from its next session.
 
 ## Moving a vault's own memory server onto the engine
@@ -74,7 +74,7 @@ The README's "A local embedding model" gives the `brain.toml` fields and the tes
 - **"state is already in use by"**: see the `service.lock` rule.
 - **"leftover redis-servers hold unsaved writes"**: either choice keeps every memory. The start-up repair re-ingests the graph episodes the dropped servers held, and the log counts them ("to be ingested again"). Keep the server with the most unsaved changes. Stop each of the others with `redis-cli -s <socket> SHUTDOWN NOSAVE`, then start again: with one server left holding unsaved writes, the engine saves and stops it itself. FalkorDB Lite ships `redis-cli` beside its `redis-server`, whose path `ps -o command= -p <pid>` prints. Tell the user which server you kept.
 - **A redis-server that "doesn't answer"**: it may still be saving. Wait a minute and start again.
-- **"Graphiti unavailable, serving Markdown/FTS only"** in the log: the service is up without graph facts. The rest of that line gives the reason, usually a missing `OPENAI_API_KEY`.
+- **"Graphiti unavailable, serving Markdown/FTS only"** in the log: the service is up without graph facts. The rest of that line gives the reason, usually a missing `OPENAI_API_KEY`, or a missing key that `graph_api_key_env` or `embedding_api_key_env` names.
 
 ## When search returns a graph_error about the redis socket
 
