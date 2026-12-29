@@ -73,7 +73,9 @@ project = "projects"
 | `state_dir` | `.brain` | Index, graph, lock and metrics, relative to the vault. |
 | `kinds` | see below | Memory kind to folder under `memory_dir`. `remember` refuses kinds not listed. |
 | `dated_kinds` | `[]` | Kinds whose new filenames start with the date, for memories that record an event. |
-| `graph_model`, `graph_small_model` | `gpt-6-luna` | The OpenAI models Graphiti uses to extract entities and facts. |
+| `graph_model`, `graph_small_model` | `gpt-6-luna` | The models Graphiti uses to extract entities and facts. |
+| `graph_base_url` | OpenAI | An OpenAI-compatible server for `graph_model`, such as Ollama's `http://127.0.0.1:11434/v1`. It needs `graph_model` set, and that model then does all the work: `graph_small_model` is not used. See [A local language model](#a-local-language-model). |
+| `graph_api_key_env` | unset | The environment variable with that server's API key. Unset, it gets no key. |
 | `embedding_model` | `text-embedding-3-small` | The model that embeds entity names, facts and search queries. See [A local embedding model](#a-local-embedding-model). |
 | `embedding_base_url` | OpenAI | An OpenAI-compatible server for the embedding model, such as Ollama's `http://127.0.0.1:11434/v1`. |
 | `embedding_dimensions` | `1024` | How many dimensions of each vector to keep. |
@@ -86,7 +88,7 @@ The graph models are set explicitly so that a graphiti-core upgrade can't switch
 
 ### A local embedding model
 
-Every search embeds its query before Graphiti's hybrid search can run. With OpenAI's model that is a network call of about 210 ms on an open connection and about a second on a new one. A small model on the same machine takes about 30 ms. On two vaults' graphs, a search through the engine took 266 and 255 ms at the median with OpenAI's model, and 32 and 65 ms with the local one. Ingest still needs OpenAI for the LLM that extracts entities and facts.
+Every search embeds its query before Graphiti's hybrid search can run. With OpenAI's model that is a network call of about 210 ms on an open connection and about a second on a new one. A small model on the same machine takes about 30 ms. On two vaults' graphs, a search through the engine took 266 and 255 ms at the median with OpenAI's model, and 32 and 65 ms with the local one. Ingest also needs an LLM, which extracts entities and facts and can be [local too](#a-local-language-model).
 
 [Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) through [Ollama](https://ollama.com) is the tested choice:
 
@@ -110,6 +112,22 @@ embedding_query_instruction = "Instruct: Given a search query, retrieve facts fr
 
 Vectors from different models don't compare, so graph-state records in `graph_meta` which model made the graph's vectors. When the graph opens with another model in `brain.toml`, the service logs it and re-embeds every entity name, fact and community name in the background. That makes no LLM calls and ingests nothing again. For 2,900 entities and 6,700 facts it took about four minutes. Until it's done, search takes its graph facts from the keyword index and writes to the graph wait. If a stop cuts a re-embed short, the next start does it again in full. One that fails, say because the embedding server isn't up yet, tries again every minute. A graph from before 0.1.6 counts as `text-embedding-3-small` at 1024 dimensions, the only model older engines used. Going back to OpenAI's model re-embeds the same way, with OpenAI calls.
 
+### A local language model
+
+Graphiti calls an LLM when it writes to the graph: to extract entities and facts from a memory, match them with those the graph has, and rewrite entity summaries. Search never calls it. The LLM can run on any server with OpenAI's `/chat/completions` API and JSON schema output, such as Ollama:
+
+```toml
+graph_model = "<model>"
+graph_base_url = "http://127.0.0.1:11434/v1"
+```
+
+With a local embedding model as well, the engine makes no OpenAI calls and doesn't need `OPENAI_API_KEY`.
+
+- No local LLM has been tested with the engine yet. [Graphiti warns](https://help.getzep.com/graphiti/configuration/llm-configuration) that smaller models may fail to extract data or to return the JSON it asks for. Try the model on a copy of the vault first.
+- Graphiti's prompts carry the whole memory and parts of the graph. Ollama [defaults to a 4k context](https://docs.ollama.com/context-length) on machines with less than 24 GiB of VRAM. Start it with a larger `OLLAMA_CONTEXT_LENGTH`.
+- Changing the LLM re-embeds and ingests nothing. Memories already in the graph keep the facts the old model extracted.
+- If the server isn't running, writes stay in Markdown and FTS until the graph can ingest them again, as with an OpenAI outage.
+
 ## Environment variables
 
 The environment overrides `brain.toml`, which overrides the engine defaults. A blank value counts as unset. The engine reads only the process environment and never loads `.env` itself. Let your task runner do that, with `set dotenv-load` in a `justfile` for example.
@@ -125,7 +143,7 @@ The environment overrides `brain.toml`, which overrides the engine defaults. A b
 | `MEMORY_HUMAN_ID` | `owner` | Written to `verified.by` as `human:<id>` when a memory is verified. |
 | `MEMORY_GRAPH_ENABLED` | `true` | `false` serves Markdown and FTS only. |
 | `MEMORY_GRAPH_MODEL`, `MEMORY_GRAPH_SMALL_MODEL` | `graph_model`, `graph_small_model` | Graphiti's models. |
-| `OPENAI_API_KEY` | unset | Graphiti's LLM calls, and its embedding calls unless `embedding_base_url` names another server. Without it the service logs a warning and serves Markdown and FTS. |
+| `OPENAI_API_KEY` | unset | Graphiti's LLM calls unless `graph_base_url` names another server, and its embedding calls unless `embedding_base_url` does. When either still uses OpenAI and the key is missing, the service logs a warning and serves Markdown and FTS. |
 
 Access mode and actor belong to the service, so every connected client shares them.
 

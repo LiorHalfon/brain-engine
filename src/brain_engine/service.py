@@ -49,6 +49,8 @@ class MemoryService:
             name=settings.name,
             model=settings.graph_model,
             small_model=settings.graph_small_model,
+            llm_base_url=settings.graph_base_url,
+            llm_api_key_env=settings.graph_api_key_env,
             embedding=settings.embedding,
         )
         return cls(store, graph)

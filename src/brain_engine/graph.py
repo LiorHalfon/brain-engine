@@ -148,6 +148,8 @@ class GraphitiBackend:
         name: str = "brain-engine",
         model: str = DEFAULT_GRAPH_MODEL,
         small_model: str = DEFAULT_GRAPH_MODEL,
+        llm_base_url: str | None = None,
+        llm_api_key_env: str | None = None,
         embedding: Embedding = Embedding(),
     ) -> None:
         self.state_dir = state_dir
@@ -155,6 +157,8 @@ class GraphitiBackend:
         self.name = name
         self.model = model
         self.small_model = small_model
+        self.llm_base_url = llm_base_url
+        self.llm_api_key_env = llm_api_key_env
         self.embedding = embedding
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.graph_db_path = self.state_dir / "graphiti.db"
@@ -169,9 +173,10 @@ class GraphitiBackend:
         self._watchdog: Watchdog | None = None
         # Set when the server went away, until the graph is open again on a new one.
         self._reopening = False
-        # Graphiti's OpenAI client and, for a model on another server, the embedding client, both
-        # kept across reopens. Searches left to finish in the background.
+        # The client for OpenAI and, for a model on another server, the LLM's and the embedding
+        # client, all kept across reopens. Searches left to finish in the background.
         self._openai: Any = None
+        self._llm_server: Any = None
         self._embedding_server: Any = None
         self._unawaited: set[asyncio.Future[Any]] = set()
         # True while the graph holds vectors another embedding model made, until the re-embed
@@ -273,7 +278,8 @@ class GraphitiBackend:
         self._falkor = self._server = self._server_socket = None
 
     async def _create_client(self) -> Any:
-        if not os.environ.get("OPENAI_API_KEY"):
+        uses_openai = self.llm_base_url is None or self.embedding.base_url is None
+        if uses_openai and not os.environ.get("OPENAI_API_KEY"):
             raise RuntimeError("OPENAI_API_KEY is required for Graphiti ingestion/search")
 
         # Keep business data out of Graphiti telemetry. Their documented telemetry does not
@@ -282,6 +288,7 @@ class GraphitiBackend:
 
         try:
             from graphiti_core import Graphiti
+            from graphiti_core.cross_encoder.openai_reranker_client import OpenAIRerankerClient
             from graphiti_core.driver.falkordb_driver import FalkorDriver
             from graphiti_core.embedder import OpenAIEmbedder, OpenAIEmbedderConfig
             from redislite.async_falkordb_client import AsyncFalkorDB
@@ -306,13 +313,21 @@ class GraphitiBackend:
         except Exception as exc:
             logger.warning("No watcher for the graph's redis-server; a killed service will leave it running: %s", exc)
         driver = FalkorDriver(falkor_db=falkor)
-        if self._openai is None:
+        if uses_openai and self._openai is None:
             self._openai = self._openai_client()
         embedder = OpenAIEmbedder(
             config=OpenAIEmbedderConfig(embedding_model=self.embedding.model, embedding_dim=self.embedding.dimensions),
             client=self._embedding_client(),
         )
-        client = Graphiti(graph_driver=driver, llm_client=self._llm_client(self._openai), embedder=embedder)
+        llm_client = self._llm_client()
+        client = Graphiti(
+            graph_driver=driver,
+            llm_client=llm_client,
+            embedder=embedder,
+            # The engine's searches never rerank with a model, but Graphiti's default reranker makes
+            # an OpenAI client of its own, which refuses to start without OPENAI_API_KEY.
+            cross_encoder=OpenAIRerankerClient(client=llm_client.client),
+        )
         await client.build_indices_and_constraints()
         await self._forget_missing_episodes(client)
         await self._check_vectors(client)
@@ -322,15 +337,17 @@ class GraphitiBackend:
         if self.embedding.base_url is None:
             return self._openai  # OpenAI's model shares the LLM's connections
         if self._embedding_server is None:
-            key_env = self.embedding.api_key_env
-            if key_env and not os.environ.get(key_env):
-                raise RuntimeError(f"{key_env}, which brain.toml's embedding_api_key_env names, is not set")
-            self._embedding_server = self._openai_client(
-                base_url=self.embedding.base_url,
-                # The OpenAI client refuses to start without a key, and a local server takes any.
-                api_key=os.environ[key_env] if key_env else "unused",
+            self._embedding_server = self._server_client(
+                self.embedding.base_url, self.embedding.api_key_env, "embedding_api_key_env"
             )
         return self._embedding_server
+
+    def _server_client(self, base_url: str, key_env: str | None, field: str) -> Any:
+        """A client for an OpenAI-compatible server. `field` is the brain.toml field that names `key_env`."""
+        if key_env and not os.environ.get(key_env):
+            raise RuntimeError(f"{key_env}, which brain.toml's {field} names, is not set")
+        # The OpenAI client refuses to start without a key, and a local server takes any.
+        return self._openai_client(base_url=base_url, api_key=os.environ[key_env] if key_env else "unused")
 
     async def _check_vectors(self, client: Any) -> None:
         """Re-embed the graph in the background if another embedding model made its vectors.
@@ -447,12 +464,20 @@ class GraphitiBackend:
             logger.warning("Memories marked ingested whose episode is missing from the graph, to be ingested again: %d", len(missing))
         return len(missing)
 
-    def _llm_client(self, openai: Any) -> Any:
-        # Named explicitly: graphiti-core 0.30.2's default small model was retired by OpenAI, and
-        # every ingest failed with model_not_found. The embedder and reranker keep their models.
+    def _llm_client(self) -> Any:
         from graphiti_core.llm_client import LLMConfig, OpenAIClient
 
-        return OpenAIClient(config=LLMConfig(model=self.model, small_model=self.small_model), client=openai)
+        if self.llm_base_url is not None:
+            # OpenAIClient calls the Responses API, which not every OpenAI-compatible server has.
+            # This one calls /chat/completions, and uses the one model for every prompt.
+            from graphiti_core.llm_client.openai_generic_client import OpenAIGenericClient
+
+            if self._llm_server is None:
+                self._llm_server = self._server_client(self.llm_base_url, self.llm_api_key_env, "graph_api_key_env")
+            return OpenAIGenericClient(config=LLMConfig(model=self.model, small_model=self.model), client=self._llm_server)
+        # Named explicitly: graphiti-core 0.30.2's default small model was retired by OpenAI, and
+        # every ingest failed with model_not_found.
+        return OpenAIClient(config=LLMConfig(model=self.model, small_model=self.small_model), client=self._openai)
 
     @staticmethod
     def _openai_client(**options: Any) -> Any:

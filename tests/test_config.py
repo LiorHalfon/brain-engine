@@ -25,6 +25,7 @@ def test_defaults(tmp_path: Path) -> None:
     assert settings.actor == "test-vault/local"
     assert settings.human_id == "owner" and settings.access == "read-write" and settings.graph_enabled
     assert settings.graph_model == settings.graph_small_model == DEFAULT_GRAPH_MODEL == "gpt-6-luna"
+    assert settings.graph_base_url is None and settings.graph_api_key_env is None
     # Graphiti's default embedder, which made the vectors of every graph before 0.1.6.
     assert settings.embedding == Embedding("text-embedding-3-small", None, 1024, "", None)
     assert settings.url == "http://127.0.0.1:8766/mcp"
@@ -52,6 +53,19 @@ def test_a_local_embedding_model(tmp_path: Path) -> None:
     # The server and the query instruction don't change the stored vectors.
     assert embedding.identity == "local-embedder, 768 dimensions"
     assert Settings.load(make_vault(tmp_path / "blank", embedding_base_url=" "), environ={}).embedding.base_url is None
+
+
+def test_a_local_language_model(tmp_path: Path) -> None:
+    url = "http://127.0.0.1:11434/v1"
+    vault = make_vault(tmp_path / "a", graph_model="local-llm", graph_base_url=url, graph_api_key_env="LLM_KEY")
+    settings = Settings.load(vault, environ={})
+    assert (settings.graph_model, settings.graph_base_url, settings.graph_api_key_env) == ("local-llm", url, "LLM_KEY")
+
+    # The default model is OpenAI's, so another server needs one named, in either place.
+    unnamed = make_vault(tmp_path / "b", graph_base_url=url)
+    with pytest.raises(ConfigError, match="graph_model"):
+        Settings.load(unnamed, environ={})
+    assert Settings.load(unnamed, environ={"MEMORY_GRAPH_MODEL": "local-llm"}).graph_model == "local-llm"
 
 
 def test_toml_values_and_engine_kinds_added(tmp_path: Path) -> None:
@@ -137,6 +151,8 @@ def test_missing_brain_toml(tmp_path: Path) -> None:
         ({"port": 8766.9}, "port"),
         ({"kinds": {"Decision": "decisions"}}, "Decision"),
         ({"embedding_base_url": "127.0.0.1:11434/v1"}, "embedding_base_url"),
+        ({"graph_base_url": "127.0.0.1:11434/v1", "graph_model": "m"}, "graph_base_url"),
+        ({"graph_api_key_env": ""}, "graph_api_key_env"),
         ({"embedding_dimensions": 0}, "embedding_dimensions"),
         ({"embedding_dimensions": "1024"}, "embedding_dimensions"),
         ({"embedding_dimensions": True}, "embedding_dimensions"),
